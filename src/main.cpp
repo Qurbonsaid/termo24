@@ -9,13 +9,17 @@
 
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
 static const unsigned long WIFI_RECONNECT_INTERVAL_MS = 30000;
-static const unsigned long TELEMETRY_INTERVAL_MS = 5UL * 60UL * 1000UL; // 5 min
-static const unsigned long CONVERSION_KICK_INTERVAL_MS = 1000; // LCD refresh cadence
+static const unsigned long TELEMETRY_INTERVAL_MS = 10UL * 1000UL; // 10 sec, 5UL * 60UL * 1000UL; // 5 min
+static const unsigned long CONVERSION_KICK_INTERVAL_MS = 1000;    // LCD refresh cadence
 
 DeviceConfig cfg;
 
 // Non-blocking DS18B20 conversion state machine
-enum ConvState { CONV_IDLE, CONV_WAITING };
+enum ConvState
+{
+  CONV_IDLE,
+  CONV_WAITING
+};
 static ConvState convState = CONV_IDLE;
 static unsigned long convKickedAt = 0;
 
@@ -25,21 +29,24 @@ static float lastChiqishC = -127.0f;
 static unsigned long lastReconnectAttempt = 0;
 static unsigned long lastTelemetryAt = 0;
 
-static void attemptWifiConnect() {
+static void attemptWifiConnect()
+{
   lcdShowLine(0, "WiFi ulanmoqda.");
   lcdShowLine(1, "");
   WiFi.mode(WIFI_STA);
   WiFi.begin(cfg.ssid, cfg.pass);
 
   unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && (millis() - start) < WIFI_CONNECT_TIMEOUT_MS) {
+  while (WiFi.status() != WL_CONNECTED && (millis() - start) < WIFI_CONNECT_TIMEOUT_MS)
+  {
     delay(250); // short bounded wait only during the initial boot handshake —
                 // acceptable here per spec section 5.1; the main loop itself
                 // never blocks like this once operation starts.
   }
 }
 
-void setup() {
+void setup()
+{
   Serial.begin(115200);
 
   // Remap I2C to GPIO 8/9 *before* touching the LCD. LiquidCrystal_I2C's
@@ -56,13 +63,15 @@ void setup() {
   splashShowIfSlow(); // wipes the splash immediately if init was fast
 
   bool haveConfig = loadConfig(cfg);
-  if (!haveConfig) {
+  if (!haveConfig)
+  {
     // No valid saved config (first boot, or a previous save was incomplete)
     runConfigPortal(); // never returns
   }
 
   attemptWifiConnect();
-  if (WiFi.status() != WL_CONNECTED) {
+  if (WiFi.status() != WL_CONNECTED)
+  {
     // Couldn't join the saved network within the timeout — drop into the
     // same config portal so a technician can fix credentials on site.
     runConfigPortal(); // never returns
@@ -78,17 +87,23 @@ void setup() {
   lastTelemetryAt = millis() - TELEMETRY_INTERVAL_MS; // send once shortly after boot
 }
 
-static void serviceSensorConversion() {
+static void serviceSensorConversion()
+{
   unsigned long now = millis();
 
-  if (convState == CONV_IDLE) {
-    if (now - convKickedAt >= CONVERSION_KICK_INTERVAL_MS) {
+  if (convState == CONV_IDLE)
+  {
+    if (now - convKickedAt >= CONVERSION_KICK_INTERVAL_MS)
+    {
       requestConversionAsync();
       convKickedAt = now;
       convState = CONV_WAITING;
     }
-  } else { // CONV_WAITING
-    if (isConversionReady()) {
+  }
+  else
+  { // CONV_WAITING
+    if (isConversionReady())
+    {
       lastKirishC = readByRom(cfg.kirish_rom);
       lastChiqishC = readByRom(cfg.chiqish_rom);
       convState = CONV_IDLE;
@@ -96,10 +111,13 @@ static void serviceSensorConversion() {
   }
 }
 
-static void serviceWifi() {
+static void serviceWifi()
+{
   unsigned long now = millis();
-  if (WiFi.status() != WL_CONNECTED) {
-    if (now - lastReconnectAttempt >= WIFI_RECONNECT_INTERVAL_MS) {
+  if (WiFi.status() != WL_CONNECTED)
+  {
+    if (now - lastReconnectAttempt >= WIFI_RECONNECT_INTERVAL_MS)
+    {
       lastReconnectAttempt = now;
       WiFi.disconnect();
       WiFi.begin(cfg.ssid, cfg.pass); // non-blocking kick; status checked next tick
@@ -107,27 +125,45 @@ static void serviceWifi() {
   }
 }
 
-static void serviceDisplay() {
-  if (WiFi.status() != WL_CONNECTED) {
+static void serviceDisplay()
+{
+  if (WiFi.status() != WL_CONNECTED)
+  {
     lcdBlinkNoInternet(lastKirishC, lastChiqishC);
-  } else {
+  }
+  else
+  {
     lcdShowTemps(lastKirishC, lastChiqishC);
   }
 }
 
-static void serviceTelemetry() {
+static void serviceTelemetry()
+{
   unsigned long now = millis();
-  if (now - lastTelemetryAt < TELEMETRY_INTERVAL_MS) return;
+  if (now - lastTelemetryAt < TELEMETRY_INTERVAL_MS)
+    return;
   lastTelemetryAt = now;
 
-  if (WiFi.status() != WL_CONNECTED) return; // skip this cycle per fail-safe spec
+  if (WiFi.status() != WL_CONNECTED)
+    return; // skip this cycle per fail-safe spec
 
   syncTimeIfNeeded(cfg.tz_offset_sec); // no-op if already synced; retries if not
   int httpCode = sendTelemetry(cfg, lastKirishC, lastChiqishC);
-  (void)httpCode; // wire up to Serial.printf for field debugging if desired
+  if (httpCode > 0)
+  {
+    Serial.printf("[telemetry] POST ok, HTTP %d\n", httpCode);
+  }
+  else
+  {
+    // -1 wifi down, -2 http.begin() failed (bad host/port), -3 api_url
+    // missing/unrecognized scheme, other negatives are HTTPClient's own
+    // transport error codes (timeout, connection refused, etc.)
+    Serial.printf("[telemetry] POST failed, code %d\n", httpCode);
+  }
 }
 
-void loop() {
+void loop()
+{
   serviceSensorConversion();
   serviceWifi();
   serviceDisplay();

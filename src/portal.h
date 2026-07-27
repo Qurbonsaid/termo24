@@ -50,7 +50,7 @@ button[type=submit]{width:100%;padding:12px;margin-top:14px;background:#2f81f7;
   color:#fff;border:none;border-radius:8px;font-size:15px}
 </style></head>
 <body>
-<h1>Termo 24 &mdash; Katyolniy sozlamalari</h1>
+<h1>Termo 24 &mdash; Qurilma sozlamalari</h1>
 <form id="cfg" action="/save" method="POST">
 
   <fieldset><legend>Wi-Fi</legend>
