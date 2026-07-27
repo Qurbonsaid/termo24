@@ -1,169 +1,135 @@
 #include <Arduino.h>
-#include <WiFi.h>
-#include <HTTPClient.h>
 #include <Wire.h>
-#include <LiquidCrystal_I2C.h>
-#include <OneWire.h>
-#include <DallasTemperature.h>
+#include <WiFi.h>
+#include "config.h"
+#include "sensors.h"
+#include "display.h"
+#include "webportal.h"
+#include "telemetry.h"
 
-// WiFi Configuration
-const char *ssid = "WiFi SSID";
-const char *password = "WiFi PASS";
+static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
+static const unsigned long WIFI_RECONNECT_INTERVAL_MS = 30000;
+static const unsigned long TELEMETRY_INTERVAL_MS = 5UL * 60UL * 1000UL; // 5 min
+static const unsigned long CONVERSION_KICK_INTERVAL_MS = 1000; // LCD refresh cadence
 
-// HTTPS API Staging Endpoints
-const char *api_url = "https://<your-server-url>";
-const char *api_key = "<your-server-api-key";
+DeviceConfig cfg;
 
-// Pins Mapping
-#define ONE_WIRE_BUS 4 // 2 Termostatlar ham 1 ta pinda
-#define I2C_SDA 8      // LCD ekran drayverini SDA pini
-#define I2C_SCL 9      // LCD ekran drayverini SCL pini
+// Non-blocking DS18B20 conversion state machine
+enum ConvState { CONV_IDLE, CONV_WAITING };
+static ConvState convState = CONV_IDLE;
+static unsigned long convKickedAt = 0;
 
-// Timing Tracking Variables
-unsigned long last_poll_time = 0;
-const unsigned long poll_interval = 10000; // API post update interval (10 seconds)
+static float lastKirishC = -127.0f;
+static float lastChiqishC = -127.0f;
 
-// Initialize Drivers
-OneWire oneWire(ONE_WIRE_BUS);
-DallasTemperature sensors(&oneWire);
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+static unsigned long lastReconnectAttempt = 0;
+static unsigned long lastTelemetryAt = 0;
 
-// Hardcoded explicit device arrays matching target hardware signatures
-DeviceAddress sensor_kirish;
-DeviceAddress sensor_chiqish;
+static void attemptWifiConnect() {
+  lcdShowLine(0, "WiFi ulanmoqda.");
+  lcdShowLine(1, "");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(cfg.ssid, cfg.pass);
 
-bool kirish_ready = false;
-bool chiqish_ready = false;
-
-void postDataToServer(float t_in, float t_out)
-{
-  if (WiFi.status() != WL_CONNECTED)
-    return;
-
-  HTTPClient http;
-
-  // Format query parameters explicitly with 2 decimal places for backend parsing
-  String request_url = String(api_url) + "?apiKey=" + String(api_key) +
-                       "&in=" + String(t_in, 2) +
-                       "&out=" + String(t_out, 2);
-
-  http.begin(request_url);
-  int httpCode = http.GET();
-
-  if (httpCode > 0)
-  {
-    Serial.printf("[HTTP] GET Success, Code: %d\n", httpCode);
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && (millis() - start) < WIFI_CONNECT_TIMEOUT_MS) {
+    delay(250); // short bounded wait only during the initial boot handshake —
+                // acceptable here per spec section 5.1; the main loop itself
+                // never blocks like this once operation starts.
   }
-  else
-  {
-    Serial.printf("[HTTP] GET Failed, Error: %s\n", http.errorToString(httpCode).c_str());
-  }
-  http.end();
 }
 
-void setup()
-{
+void setup() {
   Serial.begin(115200);
 
-  // Setup Hardware Buses
-  Wire.begin(I2C_SDA, I2C_SCL);
-  lcd.init();
-  lcd.backlight();
-  lcd.clear();
-  lcd.print("Sensorlar ulash");
+  // Remap I2C to GPIO 8/9 *before* touching the LCD. LiquidCrystal_I2C's
+  // init() calls Wire.begin() internally with no arguments — on the
+  // espressif32 Arduino core (>=2.x) a second begin() with sda/scl left at
+  // their -1 defaults is a no-op that keeps whatever bus config is already
+  // active, so our 8/9 mapping here is preserved rather than overwritten
+  // with the chip's default SDA/SCL pins.
+  Wire.begin(LCD_SDA_PIN, LCD_SCL_PIN);
+  initDisplay();
+  splashStart(); // "Sensorlar ulash" — only actually seen if the next step is slow
 
-  sensors.begin();
+  initSensors();
+  splashShowIfSlow(); // wipes the splash immediately if init was fast
 
-  // Set resolution to 12-bit for maximum accuracy (0.0625°C steps), matching 2 decimal precision
-  sensors.setResolution(12);
-
-  int count = sensors.getDeviceCount();
-
-  // Explicitly match unique hardware ROM addresses dynamically to hardcoded positions
-  for (int i = 0; i < count; i++)
-  {
-    DeviceAddress addr;
-    if (sensors.getAddress(addr, i))
-    {
-      if (addr[6] == 0x00 && addr[7] == 0xD2)
-      {
-        memcpy(sensor_kirish, addr, 8);
-        kirish_ready = true;
-      }
-      else if (addr[6] == 0x00 && addr[7] == 0x8C)
-      {
-        memcpy(sensor_chiqish, addr, 8);
-        chiqish_ready = true;
-      }
-    }
+  bool haveConfig = loadConfig(cfg);
+  if (!haveConfig) {
+    // No valid saved config (first boot, or a previous save was incomplete)
+    runConfigPortal(); // never returns
   }
 
-  // Network initialization
-  lcd.clear();
-  lcd.print("WiFi ulanmoqda.");
-
-  WiFi.begin(ssid, password);
-  while (WiFi.status() != WL_CONNECTED)
-  {
-    delay(500);
-    Serial.print(".");
+  attemptWifiConnect();
+  if (WiFi.status() != WL_CONNECTED) {
+    // Couldn't join the saved network within the timeout — drop into the
+    // same config portal so a technician can fix credentials on site.
+    runConfigPortal(); // never returns
   }
 
-  lcd.clear();
+  lcdShowLine(0, "");
+  lcdShowLine(1, "");
+
+  syncTimeIfNeeded(cfg.tz_offset_sec);
+
+  convState = CONV_IDLE;
+  lastReconnectAttempt = millis();
+  lastTelemetryAt = millis() - TELEMETRY_INTERVAL_MS; // send once shortly after boot
 }
 
-void loop()
-{
-  sensors.requestTemperatures();
+static void serviceSensorConversion() {
+  unsigned long now = millis();
 
-  float t_in = 0.0;
-  float t_out = 0.0;
-
-  // Render Kirish (Input) Data Array Row 1
-  lcd.setCursor(0, 0);
-  if (kirish_ready)
-  {
-    float r_in = sensors.getTempC(sensor_kirish);
-    if (r_in != DEVICE_DISCONNECTED_C)
-    {
-      t_in = r_in;
-      lcd.printf("KIRISH:  %.2f C ", t_in); // Adjusted space width layout tracking for 16-char max display limit
+  if (convState == CONV_IDLE) {
+    if (now - convKickedAt >= CONVERSION_KICK_INTERVAL_MS) {
+      requestConversionAsync();
+      convKickedAt = now;
+      convState = CONV_WAITING;
     }
-    else
-    {
-      lcd.print("KIRISH:  XATOLIK");
+  } else { // CONV_WAITING
+    if (isConversionReady()) {
+      lastKirishC = readByRom(cfg.kirish_rom);
+      lastChiqishC = readByRom(cfg.chiqish_rom);
+      convState = CONV_IDLE;
     }
   }
-  else
-  {
-    lcd.print("KIRISH:  XATOLIK");
-  }
+}
 
-  // Render Chiqish (Output) Data Array Row 2
-  lcd.setCursor(0, 1);
-  if (chiqish_ready)
-  {
-    float r_out = sensors.getTempC(sensor_chiqish);
-    if (r_out != DEVICE_DISCONNECTED_C)
-    {
-      t_out = r_out;
-      lcd.printf("CHIQISH: %.2f C ", t_out); // Adjusted space width layout tracking for 16-char max display limit
-    }
-    else
-    {
-      lcd.print("CHIQISH: XATOLIK");
+static void serviceWifi() {
+  unsigned long now = millis();
+  if (WiFi.status() != WL_CONNECTED) {
+    if (now - lastReconnectAttempt >= WIFI_RECONNECT_INTERVAL_MS) {
+      lastReconnectAttempt = now;
+      WiFi.disconnect();
+      WiFi.begin(cfg.ssid, cfg.pass); // non-blocking kick; status checked next tick
     }
   }
-  else
-  {
-    lcd.print("CHIQISH: XATOLIK");
-  }
+}
 
-  // Periodically send data using non-blocking hardware countdown blocks
-  unsigned long current_time = millis();
-  if (current_time - last_poll_time >= poll_interval)
-  {
-    last_poll_time = current_time;
-    postDataToServer(t_in, t_out);
+static void serviceDisplay() {
+  if (WiFi.status() != WL_CONNECTED) {
+    lcdBlinkNoInternet(lastKirishC, lastChiqishC);
+  } else {
+    lcdShowTemps(lastKirishC, lastChiqishC);
   }
+}
+
+static void serviceTelemetry() {
+  unsigned long now = millis();
+  if (now - lastTelemetryAt < TELEMETRY_INTERVAL_MS) return;
+  lastTelemetryAt = now;
+
+  if (WiFi.status() != WL_CONNECTED) return; // skip this cycle per fail-safe spec
+
+  syncTimeIfNeeded(cfg.tz_offset_sec); // no-op if already synced; retries if not
+  int httpCode = sendTelemetry(cfg, lastKirishC, lastChiqishC);
+  (void)httpCode; // wire up to Serial.printf for field debugging if desired
+}
+
+void loop() {
+  serviceSensorConversion();
+  serviceWifi();
+  serviceDisplay();
+  serviceTelemetry();
 }
