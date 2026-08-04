@@ -67,7 +67,7 @@ int sendTelemetry(const DeviceConfig &cfg, float hottestC, uint8_t hottestChanne
   doc["timestamp"] = (long)currentUnixTime(); // 0 if NTP never synced — spec-approved fallback
   doc["temp"] = hottestC;
   doc["channel"] = hottestChannel;
-  doc["status"] = (int)status;
+  doc["status"] = -1 * (int)status;
 
   String payload;
   serializeJson(doc, payload);

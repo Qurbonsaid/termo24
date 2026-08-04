@@ -8,7 +8,7 @@ enum TelemetryStatus
   STATUS_SENSOR_FAULT = 2,
 };
 
-// Derives the status enum from the hottest MAX6675 reading.
+// Derives the status enum from the temperature reading.
 TelemetryStatus computeStatus(float hottestC);
 
 // Attempts a one-shot NTP sync using the device's configured UTC offset.

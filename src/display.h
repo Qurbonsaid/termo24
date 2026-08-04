@@ -1,8 +1,8 @@
 #pragma once
 #include <Arduino.h>
 
-#define LCD_SDA_PIN 8
-#define LCD_SCL_PIN 9
+#define LCD_SDA_PIN 21
+#define LCD_SCL_PIN 22
 #define LCD_I2C_ADDR 0x27
 
 // Call once from setup(), after Wire.begin(LCD_SDA_PIN, LCD_SCL_PIN).

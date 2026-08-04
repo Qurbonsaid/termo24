@@ -73,7 +73,7 @@ static String formatHottestLine(float hottestC, uint8_t hottestChannel)
 void lcdShowHottest(float hottestC, uint8_t hottestChannel)
 {
   lcdShowLine(0, formatHottestLine(hottestC, hottestChannel));
-  lcdShowLine(1, "MAX6675 12 kanal");
+  lcdShowLine(1, "NTC GPIO32");
 }
 
 void lcdBlinkNoInternet(float hottestC, uint8_t hottestChannel)
@@ -105,7 +105,7 @@ void splashStart()
 
 void splashShowIfSlow()
 {
-  // If the OneWire scan that follows splashStart() takes at least
+  // If the sensor init that follows splashStart() takes at least
   // MIN_SPLASH_MS, the message set in splashStart() will already have been
   // visible long enough. If it finished faster than that, clear immediately
   // so there's no imperceptible flash — nothing else to do here since

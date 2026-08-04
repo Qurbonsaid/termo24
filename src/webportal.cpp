@@ -14,7 +14,7 @@ static const byte DNS_PORT = 53;
 static DNSServer dnsServer;
 static WebServer server(80);
 
-static SensorReading detected[MAX6675_SENSOR_COUNT];
+static SensorReading detected[NTC_SENSOR_COUNT];
 
 struct TzOption
 {
@@ -58,18 +58,18 @@ static String tempOrPlaceholder(float tempC)
   return String(buf);
 }
 
-static String buildSensorRows(const SensorReading sensorReadings[MAX6675_SENSOR_COUNT])
+static String buildSensorRows(const SensorReading sensorReadings[NTC_SENSOR_COUNT])
 {
   String out;
-  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
+  for (uint8_t i = 0; i < NTC_SENSOR_COUNT; ++i)
   {
     out += "<div class=\"sensor-row\">";
     out += "<span class=\"role-label\">CH";
     if (sensorReadings[i].channel < 10)
       out += '0';
     out += String(sensorReadings[i].channel);
-    out += "</span><span class=\"sensor-pin\">CS GPIO ";
-    out += String(sensorReadings[i].csPin);
+    out += "</span><span class=\"sensor-pin\">ADC GPIO ";
+    out += String(sensorReadings[i].pin);
     out += "</span><span class=\"sensor-temp\" id=\"temp-";
     out += String(sensorReadings[i].channel);
     out += "\">";
@@ -104,7 +104,7 @@ static void handleTemps()
   readSensors(detected);
 
   String out;
-  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
+  for (uint8_t i = 0; i < NTC_SENSOR_COUNT; ++i)
   {
     if (i > 0)
       out += ";";
@@ -112,6 +112,9 @@ static void handleTemps()
     out += ",";
     out += tempOrPlaceholder(detected[i].tempC);
   }
+  server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+  server.sendHeader("Pragma", "no-cache");
+  server.sendHeader("Expires", "0");
   server.send(200, "text/plain", out);
 }
 

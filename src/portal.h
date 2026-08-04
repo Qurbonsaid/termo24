@@ -5,8 +5,8 @@
 // Placeholders (%TOKEN%) are replaced server-side in webportal.cpp before
 // sending, using values already saved in NVS (blank on first boot).
 //
-// The MAX6675 channels are fixed in hardware, so the setup page is now a
-// live diagnostics view rather than a sensor-assignment screen.
+// The NTC input is fixed in hardware, so the setup page is now a live
+// diagnostics view rather than a sensor-assignment screen.
 const char CONFIG_PAGE_HTML[] PROGMEM = R"HTML(
 <!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -50,8 +50,8 @@ p.note{color:#9fb3c8;font-size:13px;line-height:1.4;margin:0}
     <select name="tz">%TZ_OPTIONS%</select>
   </fieldset>
 
-  <fieldset><legend>MAX6675 sensorlar</legend>
-    <p class="note">SO GPIO18 ga, SCK GPIO17 ga ulangan. Quyidagi kanallar fixed CS pinlar orqali o'qiladi.</p>
+  <fieldset><legend>NTC sensor</legend>
+    <p class="note">NTC GPIO32 ga ulangan. Quvvatlash uchun oddiy 10k divider ishlatiladi va shu bitta kanal o'qiladi.</p>
     <div id="sensorRows">%SENSOR_ROWS%</div>
   </fieldset>
 
@@ -62,21 +62,17 @@ p.note{color:#9fb3c8;font-size:13px;line-height:1.4;margin:0}
 function ensureRows(){
   var rows = document.getElementById('sensorRows');
   if (!rows || rows.children.length) return;
-  var csPins = [1,2,3,4,5,6,7,15,16,10,11,14];
   var html = '';
-  for (var i = 0; i < csPins.length; i++) {
-    var channel = i + 1;
-    html += '<div class="sensor-row">';
-    html += '<span class="role-label">CH' + String(channel).padStart(2, '0') + '</span>';
-    html += '<span class="sensor-pin">CS GPIO ' + csPins[i] + '</span>';
-    html += '<span class="sensor-temp" id="temp-' + channel + '">--.--&deg;C</span>';
-    html += '</div>';
-  }
+  html += '<div class="sensor-row">';
+  html += '<span class="role-label">CH01</span>';
+  html += '<span class="sensor-pin">ADC GPIO 32</span>';
+  html += '<span class="sensor-temp" id="temp-1">--.--&deg;C</span>';
+  html += '</div>';
   rows.innerHTML = html;
 }
 
 function poll(){
-  fetch('/temps').then(function(r){return r.text();}).then(function(txt){
+  fetch('/temps?t=' + Date.now(), { cache: 'no-store' }).then(function(r){return r.text();}).then(function(txt){
     var rows = txt.trim().split(';');
     for (var i=0;i<rows.length;i++){
       var parts = rows[i].split(',');

@@ -1,117 +1,107 @@
 #include "sensors.h"
 
-const uint8_t MAX6675_CS_PINS[MAX6675_SENSOR_COUNT] = {1, 2, 3, 4, 5, 6, 7, 15, 16, 10, 11, 14};
+#include <math.h>
 
-static float readChannel(uint8_t channel)
+static float readThermistorC()
 {
-  if (channel >= MAX6675_SENSOR_COUNT)
-    return -127.0f;
+  analogSetPinAttenuation(NTC_SENSOR_PIN, ADC_11db);
+  pinMode(NTC_SENSOR_PIN, INPUT);
 
-  uint8_t csPin = MAX6675_CS_PINS[channel];
-  uint16_t raw = 0;
-
-  digitalWrite(csPin, LOW);
-  delayMicroseconds(1);
-
-  for (int bit = 15; bit >= 0; --bit)
+  uint32_t totalMillivolts = 0;
+  constexpr uint8_t SAMPLE_COUNT = 8;
+  for (uint8_t i = 0; i < SAMPLE_COUNT; ++i)
   {
-    digitalWrite(MAX6675_SCK_PIN, HIGH);
-    delayMicroseconds(1);
-    raw <<= 1;
-    if (digitalRead(MAX6675_SO_PIN))
-      raw |= 1;
-    digitalWrite(MAX6675_SCK_PIN, LOW);
-    delayMicroseconds(1);
+    totalMillivolts += analogReadMilliVolts(NTC_SENSOR_PIN);
+    delayMicroseconds(200);
   }
 
-  digitalWrite(csPin, HIGH);
+  float millivolts = (float)totalMillivolts / (float)SAMPLE_COUNT;
+  float vccMillivolts = 3300.0f;
 
-  // Bit 2 goes high on thermocouple open/fault. MAX6675 is 12-bit, so the
-  // reported temperature increments by 0.25 C.
-  if (raw & 0x0004)
+  if (millivolts <= 0.0f)
     return -127.0f;
 
-  return ((raw >> 3) & 0x0FFF) * 0.25f;
+  float thermistorOhms = 0.0f;
+  if (NTC_THERMISTOR_TO_VCC)
+  {
+    // Wiring: 3.3V -> NTC -> ADC pin -> fixed resistor -> GND
+    if (millivolts >= vccMillivolts - 1.0f)
+      thermistorOhms = 1000000.0f;
+    else
+      thermistorOhms = NTC_FIXED_RESISTOR_OHMS * (vccMillivolts / millivolts - 1.0f);
+  }
+  else
+  {
+    // Wiring: 3.3V -> fixed resistor -> ADC pin -> NTC -> GND
+    thermistorOhms = NTC_FIXED_RESISTOR_OHMS * (millivolts / (vccMillivolts - millivolts));
+  }
+
+  if (thermistorOhms <= 0.0f || thermistorOhms > 1000000.0f)
+    return -127.0f;
+
+  float nominalKelvin = NTC_NOMINAL_TEMPERATURE_C + 273.15f;
+  float invTempKelvin = (1.0f / nominalKelvin) + (1.0f / NTC_BETA) * logf(thermistorOhms / NTC_NOMINAL_RESISTANCE_OHMS);
+  float tempKelvin = 1.0f / invTempKelvin;
+  float tempC = tempKelvin - 273.15f;
+
+  Serial.printf("[ntc] adc=%u mV=%.1f R=%.1f temp=%.2fC\n", (unsigned)analogRead(NTC_SENSOR_PIN), millivolts, thermistorOhms, tempC);
+
+  if (!isfinite(tempC))
+    return -127.0f;
+
+  return tempC;
 }
 
 void initSensors()
 {
-  pinMode(MAX6675_SCK_PIN, OUTPUT);
-  digitalWrite(MAX6675_SCK_PIN, LOW);
-
-  pinMode(MAX6675_SO_PIN, INPUT_PULLUP);
-
-  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
-  {
-    pinMode(MAX6675_CS_PINS[i], OUTPUT);
-    digitalWrite(MAX6675_CS_PINS[i], HIGH);
-  }
+  analogSetPinAttenuation(NTC_SENSOR_PIN, ADC_11db);
+  pinMode(NTC_SENSOR_PIN, INPUT);
+  Serial.printf("[ntc] init pin=%u count=1 fixed=%.0f beta=%.0f wiring=%s\n", (unsigned)NTC_SENSOR_PIN, NTC_FIXED_RESISTOR_OHMS, NTC_BETA, NTC_THERMISTOR_TO_VCC ? "VCC-NTC-ADC-R-GND" : "VCC-R-ADC-NTC-GND");
 }
 
-void readSensors(SensorReading out[MAX6675_SENSOR_COUNT])
+void readSensors(SensorReading out[NTC_SENSOR_COUNT])
 {
-  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
-  {
-    float tempC = readChannel(i);
-    out[i].channel = i + 1;
-    out[i].csPin = MAX6675_CS_PINS[i];
-    out[i].tempC = tempC;
-    out[i].valid = tempC > -100.0f;
-  }
+  float tempC = readThermistorC();
+  out[0].channel = 1;
+  out[0].pin = NTC_SENSOR_PIN;
+  out[0].tempC = tempC;
+  out[0].valid = tempC > -100.0f;
 }
 
 bool readHottestSensor(float &hottestC, uint8_t &hottestChannel)
 {
-  SensorReading readings[MAX6675_SENSOR_COUNT];
-  readSensors(readings);
+  SensorReading reading[NTC_SENSOR_COUNT];
+  readSensors(reading);
 
-  bool found = false;
-  hottestC = -127.0f;
-  hottestChannel = 0;
-
-  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
+  if (!reading[0].valid)
   {
-    if (!readings[i].valid)
-      continue;
-
-    if (!found || readings[i].tempC > hottestC)
-    {
-      found = true;
-      hottestC = readings[i].tempC;
-      hottestChannel = readings[i].channel;
-    }
+    hottestC = -127.0f;
+    hottestChannel = 0;
+    return false;
   }
 
-  return found;
+  hottestC = reading[0].tempC;
+  hottestChannel = 1;
+  return true;
 }
 
 int scanSensors(DetectedSensor out[MAX_SENSORS])
 {
-  SensorReading readings[MAX6675_SENSOR_COUNT];
-  readSensors(readings);
+  SensorReading reading[NTC_SENSOR_COUNT];
+  readSensors(reading);
 
-  for (uint8_t i = 0; i < MAX_SENSORS; ++i)
-  {
-    out[i].valid = false;
-  }
-
-  for (uint8_t i = 0; i < MAX_SENSORS; ++i)
-  {
-    const SensorReading &reading = readings[i];
-    out[i].tempC = reading.tempC;
-    out[i].valid = reading.valid;
-    memset(out[i].rom, 0, sizeof(out[i].rom));
-    out[i].rom[0] = reading.channel;
-    out[i].rom[1] = reading.csPin;
-  }
+  out[0].valid = reading[0].valid;
+  out[0].tempC = reading[0].tempC;
+  memset(out[0].rom, 0, sizeof(out[0].rom));
+  out[0].rom[0] = reading[0].channel;
+  out[0].rom[1] = reading[0].pin;
 
   return MAX_SENSORS;
 }
 
 void requestConversionAsync()
 {
-  // MAX6675 readings are instantaneous on demand, so the legacy async API is
-  // just a compatibility no-op.
+  // NTC readings are instantaneous on demand.
 }
 
 bool isConversionReady()
@@ -121,9 +111,8 @@ bool isConversionReady()
 
 float readByRom(const uint8_t rom[8])
 {
-  uint8_t channel = rom[0];
-  if (channel == 0 || channel > MAX6675_SENSOR_COUNT)
+  if (rom[0] != 1)
     return -127.0f;
 
-  return readChannel(channel - 1);
+  return readThermistorC();
 }
