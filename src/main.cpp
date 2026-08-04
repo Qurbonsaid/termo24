@@ -10,21 +10,13 @@
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
 static const unsigned long WIFI_RECONNECT_INTERVAL_MS = 30000;
 static const unsigned long TELEMETRY_INTERVAL_MS = 10UL * 1000UL; // 10 sec, 5UL * 60UL * 1000UL; // 5 min
-static const unsigned long CONVERSION_KICK_INTERVAL_MS = 1000;    // LCD refresh cadence
+static const unsigned long SENSOR_REFRESH_INTERVAL_MS = 1000;     // LCD refresh cadence
 
 DeviceConfig cfg;
 
-// Non-blocking DS18B20 conversion state machine
-enum ConvState
-{
-  CONV_IDLE,
-  CONV_WAITING
-};
-static ConvState convState = CONV_IDLE;
-static unsigned long convKickedAt = 0;
-
-static float lastKirishC = -127.0f;
-static float lastChiqishC = -127.0f;
+static float lastHottestC = -127.0f;
+static uint8_t lastHottestChannel = 0;
+static unsigned long lastSensorReadAt = 0;
 
 static unsigned long lastReconnectAttempt = 0;
 static unsigned long lastTelemetryAt = 0;
@@ -82,32 +74,31 @@ void setup()
 
   syncTimeIfNeeded(cfg.tz_offset_sec);
 
-  convState = CONV_IDLE;
   lastReconnectAttempt = millis();
   lastTelemetryAt = millis() - TELEMETRY_INTERVAL_MS; // send once shortly after boot
+  lastSensorReadAt = millis() - SENSOR_REFRESH_INTERVAL_MS;
 }
 
-static void serviceSensorConversion()
+static void serviceSensors()
 {
   unsigned long now = millis();
 
-  if (convState == CONV_IDLE)
+  if (now - lastSensorReadAt < SENSOR_REFRESH_INTERVAL_MS)
+    return;
+
+  lastSensorReadAt = now;
+
+  float hottestC;
+  uint8_t hottestChannel;
+  if (readHottestSensor(hottestC, hottestChannel))
   {
-    if (now - convKickedAt >= CONVERSION_KICK_INTERVAL_MS)
-    {
-      requestConversionAsync();
-      convKickedAt = now;
-      convState = CONV_WAITING;
-    }
+    lastHottestC = hottestC;
+    lastHottestChannel = hottestChannel;
   }
   else
-  { // CONV_WAITING
-    if (isConversionReady())
-    {
-      lastKirishC = readByRom(cfg.kirish_rom);
-      lastChiqishC = readByRom(cfg.chiqish_rom);
-      convState = CONV_IDLE;
-    }
+  {
+    lastHottestC = -127.0f;
+    lastHottestChannel = 0;
   }
 }
 
@@ -129,11 +120,11 @@ static void serviceDisplay()
 {
   if (WiFi.status() != WL_CONNECTED)
   {
-    lcdBlinkNoInternet(lastKirishC, lastChiqishC);
+    lcdBlinkNoInternet(lastHottestC, lastHottestChannel);
   }
   else
   {
-    lcdShowTemps(lastKirishC, lastChiqishC);
+    lcdShowHottest(lastHottestC, lastHottestChannel);
   }
 }
 
@@ -148,7 +139,7 @@ static void serviceTelemetry()
     return; // skip this cycle per fail-safe spec
 
   syncTimeIfNeeded(cfg.tz_offset_sec); // no-op if already synced; retries if not
-  int httpCode = sendTelemetry(cfg, lastKirishC, lastChiqishC);
+  int httpCode = sendTelemetry(cfg, lastHottestC, lastHottestChannel);
   if (httpCode > 0)
   {
     Serial.printf("[telemetry] POST ok, HTTP %d\n", httpCode);
@@ -164,7 +155,7 @@ static void serviceTelemetry()
 
 void loop()
 {
-  serviceSensorConversion();
+  serviceSensors();
   serviceWifi();
   serviceDisplay();
   serviceTelemetry();

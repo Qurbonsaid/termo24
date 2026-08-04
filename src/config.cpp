@@ -63,13 +63,13 @@ bool loadConfig(DeviceConfig &out)
 
   String kirishHex = prefs.getString("rom_kirish", "");
   String chiqishHex = prefs.getString("rom_chiqish", "");
-  bool haveRoms = stringToRom(kirishHex, out.kirish_rom) &&
-                  stringToRom(chiqishHex, out.chiqish_rom);
+  stringToRom(kirishHex, out.kirish_rom);
+  stringToRom(chiqishHex, out.chiqish_rom);
 
   prefs.end();
 
   bool complete = out.configured && ssid.length() > 0 && api.length() > 0 &&
-                  uuid.length() > 0 && haveRoms;
+                  uuid.length() > 0;
   out.configured = complete;
   return complete;
 }

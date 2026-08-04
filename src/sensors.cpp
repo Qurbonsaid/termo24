@@ -1,50 +1,129 @@
 #include "sensors.h"
 
-static OneWire oneWire(ONEWIRE_PIN);
-static DallasTemperature sensors(&oneWire);
-static unsigned long conversionStartedAt = 0;
-static const unsigned long CONVERSION_TIME_MS = 750; // 12-bit resolution
+const uint8_t MAX6675_CS_PINS[MAX6675_SENSOR_COUNT] = {1, 2, 3, 4, 5, 6, 7, 15, 16, 10, 11, 14};
 
-void initSensors() {
-  sensors.begin();
-  sensors.setResolution(12);
-  sensors.setWaitForConversion(false); // non-blocking mode for main loop
-}
+static float readChannel(uint8_t channel)
+{
+  if (channel >= MAX6675_SENSOR_COUNT)
+    return -127.0f;
 
-int scanSensors(DetectedSensor out[MAX_SENSORS]) {
-  for (int i = 0; i < MAX_SENSORS; i++) {
-    out[i].valid = false;
+  uint8_t csPin = MAX6675_CS_PINS[channel];
+  uint16_t raw = 0;
+
+  digitalWrite(csPin, LOW);
+  delayMicroseconds(1);
+
+  for (int bit = 15; bit >= 0; --bit)
+  {
+    digitalWrite(MAX6675_SCK_PIN, HIGH);
+    delayMicroseconds(1);
+    raw <<= 1;
+    if (digitalRead(MAX6675_SO_PIN))
+      raw |= 1;
+    digitalWrite(MAX6675_SCK_PIN, LOW);
+    delayMicroseconds(1);
   }
 
-  sensors.begin(); // re-scan bus in case devices changed
-  int count = sensors.getDeviceCount();
-  if (count > MAX_SENSORS) count = MAX_SENSORS;
+  digitalWrite(csPin, HIGH);
 
-  sensors.setWaitForConversion(true); // blocking OK here — only used in config mode
-  sensors.requestTemperatures();
+  // Bit 2 goes high on thermocouple open/fault. MAX6675 is 12-bit, so the
+  // reported temperature increments by 0.25 C.
+  if (raw & 0x0004)
+    return -127.0f;
 
-  for (int i = 0; i < count; i++) {
-    DeviceAddress addr;
-    if (sensors.getAddress(addr, i)) {
-      memcpy(out[i].rom, addr, 8);
-      out[i].tempC = sensors.getTempC(addr);
-      out[i].valid = true;
+  return ((raw >> 3) & 0x0FFF) * 0.25f;
+}
+
+void initSensors()
+{
+  pinMode(MAX6675_SCK_PIN, OUTPUT);
+  digitalWrite(MAX6675_SCK_PIN, LOW);
+
+  pinMode(MAX6675_SO_PIN, INPUT_PULLUP);
+
+  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
+  {
+    pinMode(MAX6675_CS_PINS[i], OUTPUT);
+    digitalWrite(MAX6675_CS_PINS[i], HIGH);
+  }
+}
+
+void readSensors(SensorReading out[MAX6675_SENSOR_COUNT])
+{
+  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
+  {
+    float tempC = readChannel(i);
+    out[i].channel = i + 1;
+    out[i].csPin = MAX6675_CS_PINS[i];
+    out[i].tempC = tempC;
+    out[i].valid = tempC > -100.0f;
+  }
+}
+
+bool readHottestSensor(float &hottestC, uint8_t &hottestChannel)
+{
+  SensorReading readings[MAX6675_SENSOR_COUNT];
+  readSensors(readings);
+
+  bool found = false;
+  hottestC = -127.0f;
+  hottestChannel = 0;
+
+  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
+  {
+    if (!readings[i].valid)
+      continue;
+
+    if (!found || readings[i].tempC > hottestC)
+    {
+      found = true;
+      hottestC = readings[i].tempC;
+      hottestChannel = readings[i].channel;
     }
   }
 
-  sensors.setWaitForConversion(false); // restore non-blocking mode
-  return count;
+  return found;
 }
 
-void requestConversionAsync() {
-  sensors.requestTemperatures();
-  conversionStartedAt = millis();
+int scanSensors(DetectedSensor out[MAX_SENSORS])
+{
+  SensorReading readings[MAX6675_SENSOR_COUNT];
+  readSensors(readings);
+
+  for (uint8_t i = 0; i < MAX_SENSORS; ++i)
+  {
+    out[i].valid = false;
+  }
+
+  for (uint8_t i = 0; i < MAX_SENSORS; ++i)
+  {
+    const SensorReading &reading = readings[i];
+    out[i].tempC = reading.tempC;
+    out[i].valid = reading.valid;
+    memset(out[i].rom, 0, sizeof(out[i].rom));
+    out[i].rom[0] = reading.channel;
+    out[i].rom[1] = reading.csPin;
+  }
+
+  return MAX_SENSORS;
 }
 
-bool isConversionReady() {
-  return (millis() - conversionStartedAt) >= CONVERSION_TIME_MS;
+void requestConversionAsync()
+{
+  // MAX6675 readings are instantaneous on demand, so the legacy async API is
+  // just a compatibility no-op.
 }
 
-float readByRom(const uint8_t rom[8]) {
-  return sensors.getTempC((uint8_t *)rom);
+bool isConversionReady()
+{
+  return true;
+}
+
+float readByRom(const uint8_t rom[8])
+{
+  uint8_t channel = rom[0];
+  if (channel == 0 || channel > MAX6675_SENSOR_COUNT)
+    return -127.0f;
+
+  return readChannel(channel - 1);
 }

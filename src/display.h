@@ -11,17 +11,15 @@ void initDisplay();
 // Writes `text` to the given row (0 or 1), space-padded/truncated to 16 chars.
 void lcdShowLine(uint8_t row, const String &text);
 
-// Renders both sensor readings in the standard two-line format:
-//   "KIRISH:  XX.XX C "
-//   "CHIQISH: XX.XX C "
+// Renders the hottest sensor reading in a compact two-line format.
 // Pass DEVICE_DISCONNECTED_C-range values (<= -100) to render "XATOLIK"
-// instead of a numeric reading for that line.
-void lcdShowTemps(float kirishC, float chiqishC);
+// instead of a numeric reading.
+void lcdShowHottest(float hottestC, uint8_t hottestChannel);
 
 // Call every loop iteration when Wi-Fi is down. Every ~1s it toggles between
 // "internetga ulanmagan!" (both lines) and the last known sensor readings.
 // Non-blocking — uses millis() internally, safe to call every loop().
-void lcdBlinkNoInternet(float kirishC, float chiqishC);
+void lcdBlinkNoInternet(float hottestC, uint8_t hottestChannel);
 
 // Shows the boot splash ("Sensorlar ulash...") only if at least
 // MIN_SPLASH_MS has elapsed since splashStart() was called — otherwise it's

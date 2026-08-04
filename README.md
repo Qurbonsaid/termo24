@@ -1,8 +1,8 @@
 # Termo 24 Module Firmware
 
 ESP32-S3-DevKitC-1 firmware for smart boiler-room ("katyolniy") monitoring
-across Termez City. Reads two DS18B20 probes, shows readings on a 16x2 I2C
-LCD, and POSTs telemetry over HTTPS every 5 minutes.
+across Termez City. Reads 12 MAX6675 thermocouple channels, shows the hottest
+reading on a 16x2 I2C LCD, and POSTs telemetry over HTTPS every 5 minutes.
 
 ## Build
 
@@ -23,12 +23,10 @@ pio device monitor      # serial log at 115200 baud
    `http://192.168.4.1/` manually.
 3. Fill in Wi-Fi SSID/password, the HTTPS API endpoint, device UUID, and pick
    a timezone.
-4. Under "Sensorlarni aniqlash", both detected DS18B20 probes are listed with
-   their live temperature (updates ~1x/second). Touch one probe with your
-   hand and watch which reading climbs, then mark it KIRISH or CHIQISH
-   accordingly (a probe's role is no longer hardcoded by ROM address — this
-   is decided per-installation, since there's no way to guarantee which
-   physical probe gets which factory ROM ahead of time).
+4. Under "MAX6675 sensorlar", the 12 fixed channels are listed with their
+   live temperatures (updates ~1x/second). The wiring is fixed in firmware:
+   SO on GPIO18, SCK on GPIO17, and the 12 CS lines on GPIO1, 2, 3, 4, 5,
+   6, 7, 15, 16, 10, 11, and 14.
 5. Save. The device writes everything to NVS and reboots into normal
    operation.
 
@@ -36,10 +34,10 @@ pio device monitor      # serial log at 115200 baud
 
 | File | Responsibility |
 |---|---|
-| `src/main.cpp` | setup()/loop() state machine — boot sequence, non-blocking sensor polling, Wi-Fi watchdog, telemetry timer |
-| `src/config.h/.cpp` | `DeviceConfig` struct + NVS (`Preferences`) load/save, ROM hex <-> bytes helpers |
-| `src/sensors.h/.cpp` | DS18B20 bus wrapper — blocking scan (config mode only) + non-blocking request/read (normal operation) |
-| `src/display.h/.cpp` | 16x2 LCD wrapper, temp-line formatting, non-blocking "internetga ulanmagan!" blink, splash-skip-if-fast logic |
+| `src/main.cpp` | setup()/loop() state machine — boot sequence, fixed-pin MAX6675 polling, Wi-Fi watchdog, telemetry timer |
+| `src/config.h/.cpp` | `DeviceConfig` struct + NVS (`Preferences`) load/save, ROM hex helpers kept for portal compatibility |
+| `src/sensors.h/.cpp` | MAX6675 reader — fixed GPIO map, all-channel snapshot, hottest-channel selection |
+| `src/display.h/.cpp` | 16x2 LCD wrapper, hottest-temp formatting, non-blocking "internetga ulanmagan!" blink, splash-skip-if-fast logic |
 | `src/webportal.h/.cpp` | AP + DNSServer captive portal + WebServer routes (`/`, `/save`, `/temps`) |
 | `src/portal.h` | PROGMEM HTML/CSS/JS for the config page (plain-text `/temps` polling, no JSON on the wire to keep it light) |
 | `src/telemetry.h/.cpp` | Status-enum derivation, NTP sync with stale-timestamp fallback, JSON build + HTTPS POST |

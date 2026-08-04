@@ -14,10 +14,7 @@ static const byte DNS_PORT = 53;
 static DNSServer dnsServer;
 static WebServer server(80);
 
-static DetectedSensor detected[MAX_SENSORS];
-static int detectedCount = 0;
-static unsigned long lastConversionKick = 0;
-static const unsigned long POLL_CONVERSION_MS = 900; // > 750ms 12-bit conv time
+static SensorReading detected[MAX6675_SENSOR_COUNT];
 
 struct TzOption
 {
@@ -51,22 +48,35 @@ static String buildTzOptions(int32_t currentOffsetSec)
   return out;
 }
 
-static String romOrPlaceholder(int idx)
+static String tempOrPlaceholder(float tempC)
 {
-  if (idx < detectedCount && detected[idx].valid)
-    return romToString(detected[idx].rom);
-  return String("kutilmoqda...");
+  if (tempC <= -100.0f)
+    return String("--.--");
+
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%.2f", tempC);
+  return String(buf);
 }
 
-static String tempOrPlaceholder(int idx)
+static String buildSensorRows(const SensorReading sensorReadings[MAX6675_SENSOR_COUNT])
 {
-  if (idx < detectedCount && detected[idx].valid)
+  String out;
+  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
   {
-    char buf[8];
-    snprintf(buf, sizeof(buf), "%.2f", detected[idx].tempC);
-    return String(buf);
+    out += "<div class=\"sensor-row\">";
+    out += "<span class=\"role-label\">CH";
+    if (sensorReadings[i].channel < 10)
+      out += '0';
+    out += String(sensorReadings[i].channel);
+    out += "</span><span class=\"sensor-pin\">CS GPIO ";
+    out += String(sensorReadings[i].csPin);
+    out += "</span><span class=\"sensor-temp\" id=\"temp-";
+    out += String(sensorReadings[i].channel);
+    out += "\">";
+    out += tempOrPlaceholder(sensorReadings[i].tempC);
+    out += "&deg;C</span></div>";
   }
-  return String("--.--");
+  return out;
 }
 
 static void handleRoot()
@@ -74,40 +84,41 @@ static void handleRoot()
   DeviceConfig cfg;
   loadConfig(cfg); // best-effort — fields stay blank/defaults if not yet configured
 
+  readSensors(detected);
+
   String page = FPSTR(CONFIG_PAGE_HTML);
   page.replace("%SSID%", cfg.ssid);
   page.replace("%PASS%", ""); // never re-populate the saved password into the form
   page.replace("%API_URL%", cfg.api_url);
   page.replace("%DEVICE_UUID%", cfg.device_uuid);
   page.replace("%TZ_OPTIONS%", buildTzOptions(cfg.tz_offset_sec ? cfg.tz_offset_sec : 5 * 3600));
-  page.replace("%ROM0%", romOrPlaceholder(0));
-  page.replace("%ROM1%", romOrPlaceholder(1));
-  page.replace("%TEMP0%", tempOrPlaceholder(0));
-  page.replace("%TEMP1%", tempOrPlaceholder(1));
+  page.replace("%SENSOR_ROWS%", buildSensorRows(detected));
 
   server.send(200, "text/html", page);
 }
 
-// Compact plain-text live readout: "<rom0>,<temp0>;<rom1>,<temp1>"
+// Compact plain-text live readout: "<channel>,<temp>;<channel>,<temp>;..."
 // Deliberately not JSON — see the design note at the top of portal.h.
 static void handleTemps()
 {
+  readSensors(detected);
+
   String out;
-  out += romOrPlaceholder(0);
-  out += ",";
-  out += tempOrPlaceholder(0);
-  out += ";";
-  out += romOrPlaceholder(1);
-  out += ",";
-  out += tempOrPlaceholder(1);
+  for (uint8_t i = 0; i < MAX6675_SENSOR_COUNT; ++i)
+  {
+    if (i > 0)
+      out += ";";
+    out += String(detected[i].channel);
+    out += ",";
+    out += tempOrPlaceholder(detected[i].tempC);
+  }
   server.send(200, "text/plain", out);
 }
 
 static void handleSave()
 {
   if (!server.hasArg("ssid") || !server.hasArg("api_url") ||
-      !server.hasArg("device_uuid") || !server.hasArg("rom_kirish") ||
-      !server.hasArg("rom_chiqish"))
+      !server.hasArg("device_uuid"))
   {
     server.send(400, "text/plain", "Majburiy maydonlar to'ldirilmagan.");
     return;
@@ -131,15 +142,6 @@ static void handleSave()
     }
   }
   strncpy(cfg.tz_name, tzLabel, sizeof(cfg.tz_name) - 1);
-
-  bool romsOk = stringToRom(server.arg("rom_kirish"), cfg.kirish_rom) &&
-                stringToRom(server.arg("rom_chiqish"), cfg.chiqish_rom);
-
-  if (!romsOk)
-  {
-    server.send(400, "text/plain", "Sensor tanlash noto'g'ri, qaytadan urinib ko'ring.");
-    return;
-  }
 
   if (!saveConfig(cfg))
   {
@@ -175,10 +177,6 @@ void runConfigPortal()
   lcdShowLine(0, "AP REJIM FAOL");
   lcdShowLine(1, "IP: 192.168.4.1");
 
-  detectedCount = scanSensors(detected);
-  requestConversionAsync();
-  lastConversionKick = millis();
-
   server.on("/", HTTP_GET, handleRoot);
   server.on("/save", HTTP_POST, handleSave);
   server.on("/temps", HTTP_GET, handleTemps);
@@ -190,19 +188,5 @@ void runConfigPortal()
   {
     dnsServer.processNextRequest();
     server.handleClient();
-
-    unsigned long now = millis();
-    if (now - lastConversionKick >= POLL_CONVERSION_MS)
-    {
-      lastConversionKick = now;
-      for (int i = 0; i < detectedCount; i++)
-      {
-        if (detected[i].valid)
-        {
-          detected[i].tempC = readByRom(detected[i].rom);
-        }
-      }
-      requestConversionAsync();
-    }
   }
 }

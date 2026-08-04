@@ -7,17 +7,11 @@
 
 static bool timeSynced = false;
 
-TelemetryStatus computeStatus(float kirishC, float chiqishC)
+TelemetryStatus computeStatus(float hottestC)
 {
-  bool kirishOk = kirishC > -100.0f;
-  bool chiqishOk = chiqishC > -100.0f;
-  if (kirishOk && chiqishOk)
+  if (hottestC > -100.0f)
     return STATUS_OK;
-  if (!kirishOk && !chiqishOk)
-    return STATUS_BOTH_FAULT;
-  if (!kirishOk)
-    return STATUS_KIRISH_FAULT;
-  return STATUS_CHIQISH_FAULT;
+  return STATUS_SENSOR_FAULT;
 }
 
 void syncTimeIfNeeded(int32_t tzOffsetSec)
@@ -50,7 +44,7 @@ time_t currentUnixTime()
   return now;
 }
 
-int sendTelemetry(const DeviceConfig &cfg, float kirishC, float chiqishC)
+int sendTelemetry(const DeviceConfig &cfg, float hottestC, uint8_t hottestChannel)
 {
   if (WiFi.status() != WL_CONNECTED)
     return -1;
@@ -66,13 +60,13 @@ int sendTelemetry(const DeviceConfig &cfg, float kirishC, float chiqishC)
     return -3;
   }
 
-  TelemetryStatus status = computeStatus(kirishC, chiqishC);
+  TelemetryStatus status = computeStatus(hottestC);
 
   JsonDocument doc; // ArduinoJson v7 — auto-sized, no fixed capacity needed
   doc["device_id"] = cfg.device_uuid;
   doc["timestamp"] = (long)currentUnixTime(); // 0 if NTP never synced — spec-approved fallback
-  doc["input_temp"] = serialized(String(kirishC, 2));
-  doc["output_temp"] = serialized(String(chiqishC, 2));
+  doc["temp"] = hottestC;
+  doc["channel"] = hottestChannel;
   doc["status"] = (int)status;
 
   String payload;

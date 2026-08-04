@@ -5,25 +5,8 @@
 // Placeholders (%TOKEN%) are replaced server-side in webportal.cpp before
 // sending, using values already saved in NVS (blank on first boot).
 //
-// Sensor assignment UX:
-//  - The two probes keep whatever order the DallasTemperature library
-//    enumerates them in (sensors.getAddress(addr, 0) / (addr, 1)) -- that
-//    order is treated as the default: slot 0 = KIRISH, slot 1 = CHIQISH.
-//  - A single "Joylarini almashtirish" (swap) button flips which slot maps
-//    to which role. No per-row radio buttons, nothing to forget to select --
-//    the technician only needs to touch the button if the default guess is
-//    physically backwards, and can visually confirm by touching a probe and
-//    watching which live reading moves before deciding.
-//
-// Live sensor readout design notes (kept deliberately lightweight):
-//  - No JSON on this page. /temps returns a compact plain-text line:
-//      "<rom0>,<temp0>;<rom1>,<temp1>"
-//    always in library enumeration order (slot 0 first, slot 1 second) --
-//    the swap only affects which slot is *displayed* as KIRISH vs CHIQISH,
-//    never the underlying poll data.
-//  - Only the two rows' rom/temp spans are patched per tick; nothing is
-//    re-created, so a mid-poll swap or an in-flight submit is never
-//    disturbed.
+// The MAX6675 channels are fixed in hardware, so the setup page is now a
+// live diagnostics view rather than a sensor-assignment screen.
 const char CONFIG_PAGE_HTML[] PROGMEM = R"HTML(
 <!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -38,16 +21,14 @@ input[type=text],input[type=password],select{
   width:100%;box-sizing:border-box;padding:8px;margin-top:4px;
   background:#1a2530;border:1px solid #2d3946;border-radius:6px;color:#e6edf3;font-size:14px}
 .sensor-row{display:flex;align-items:center;justify-content:space-between;
-  padding:10px 0;border-bottom:1px solid #2d3946}
+  padding:10px 0;border-bottom:1px solid #2d3946;gap:10px}
 .sensor-row:last-child{border-bottom:none}
-.role-label{font-size:13px;font-weight:bold;color:#2f81f7;width:70px;flex-shrink:0}
-.sensor-rom{font-family:monospace;font-size:12px;color:#9fb3c8;flex:1;text-align:left;padding:0 8px}
-.sensor-temp{font-size:20px;font-weight:bold;min-width:80px;text-align:right}
-#swapBtn{width:100%;padding:10px;margin-top:10px;background:#1a2530;
-  border:1px solid #2f81f7;color:#2f81f7;border-radius:8px;font-size:14px}
-#swapBtn:active{background:#2f81f7;color:#fff}
+.role-label{font-size:13px;font-weight:bold;color:#2f81f7;min-width:68px;flex-shrink:0}
+.sensor-pin{font-family:monospace;font-size:12px;color:#9fb3c8;flex:1}
+.sensor-temp{font-size:18px;font-weight:bold;min-width:90px;text-align:right}
 button[type=submit]{width:100%;padding:12px;margin-top:14px;background:#2f81f7;
   color:#fff;border:none;border-radius:8px;font-size:15px}
+p.note{color:#9fb3c8;font-size:13px;line-height:1.4;margin:0}
 </style></head>
 <body>
 <h1>Termo 24 &mdash; Qurilma sozlamalari</h1>
@@ -69,69 +50,47 @@ button[type=submit]{width:100%;padding:12px;margin-top:14px;background:#2f81f7;
     <select name="tz">%TZ_OPTIONS%</select>
   </fieldset>
 
-  <fieldset><legend>Sensorlarni aniqlash</legend>
-    <div class="sensor-row">
-      <span class="role-label">KIRISH</span>
-      <span class="sensor-rom" id="rom-kirish">%ROM0%</span>
-      <span class="sensor-temp" id="temp-kirish">%TEMP0%&deg;C</span>
-    </div>
-    <div class="sensor-row">
-      <span class="role-label">CHIQISH</span>
-      <span class="sensor-rom" id="rom-chiqish">%ROM1%</span>
-      <span class="sensor-temp" id="temp-chiqish">%TEMP1%&deg;C</span>
-    </div>
-    <button type="button" id="swapBtn">&#8646; Joylarini almashtirish</button>
-    <input type="hidden" name="rom_kirish" id="rom_kirish" value="%ROM0%">
-    <input type="hidden" name="rom_chiqish" id="rom_chiqish" value="%ROM1%">
+  <fieldset><legend>MAX6675 sensorlar</legend>
+    <p class="note">SO GPIO18 ga, SCK GPIO17 ga ulangan. Quyidagi kanallar fixed CS pinlar orqali o'qiladi.</p>
+    <div id="sensorRows">%SENSOR_ROWS%</div>
   </fieldset>
 
   <button type="submit">Saqlash va qayta yuklash</button>
 </form>
 
 <script>
-// slots[] always holds the two probes in DallasTemperature enumeration
-// order (slot 0, slot 1) -- this never changes. `swapped` decides which
-// slot is currently displayed/submitted as KIRISH vs CHIQISH.
-var slots = [
-  { rom: document.getElementById('rom-kirish').textContent,
-    temp: document.getElementById('temp-kirish').textContent },
-  { rom: document.getElementById('rom-chiqish').textContent,
-    temp: document.getElementById('temp-chiqish').textContent }
-];
-var swapped = false;
-
-function render(){
-  var kirishSlot = swapped ? 1 : 0;
-  var chiqishSlot = swapped ? 0 : 1;
-  document.getElementById('rom-kirish').textContent = slots[kirishSlot].rom;
-  document.getElementById('temp-kirish').textContent = slots[kirishSlot].temp;
-  document.getElementById('rom-chiqish').textContent = slots[chiqishSlot].rom;
-  document.getElementById('temp-chiqish').textContent = slots[chiqishSlot].temp;
-  document.getElementById('rom_kirish').value = slots[kirishSlot].rom;
-  document.getElementById('rom_chiqish').value = slots[chiqishSlot].rom;
+function ensureRows(){
+  var rows = document.getElementById('sensorRows');
+  if (!rows || rows.children.length) return;
+  var csPins = [1,2,3,4,5,6,7,15,16,10,11,14];
+  var html = '';
+  for (var i = 0; i < csPins.length; i++) {
+    var channel = i + 1;
+    html += '<div class="sensor-row">';
+    html += '<span class="role-label">CH' + String(channel).padStart(2, '0') + '</span>';
+    html += '<span class="sensor-pin">CS GPIO ' + csPins[i] + '</span>';
+    html += '<span class="sensor-temp" id="temp-' + channel + '">--.--&deg;C</span>';
+    html += '</div>';
+  }
+  rows.innerHTML = html;
 }
 
 function poll(){
   fetch('/temps').then(function(r){return r.text();}).then(function(txt){
     var rows = txt.trim().split(';');
-    for (var i=0;i<rows.length && i<2;i++){
+    for (var i=0;i<rows.length;i++){
       var parts = rows[i].split(',');
       if (parts.length < 2) continue;
-      slots[i].rom = parts[0];
-      slots[i].temp = parts[1] + '\u00B0C';
+      var channel = parseInt(parts[0], 10);
+      var tempEl = document.getElementById('temp-' + channel);
+      if (tempEl) tempEl.textContent = parts[1] + '\u00B0C';
     }
-    render();
   }).catch(function(){ /* AP-mode Wi-Fi hiccup -- next tick will retry */ });
 }
 
-document.getElementById('swapBtn').addEventListener('click', function(){
-  swapped = !swapped;
-  render();
-});
-
 setInterval(poll, 1000);
+ensureRows();
 poll();
-render();
 </script>
 </body></html>
 )HTML";

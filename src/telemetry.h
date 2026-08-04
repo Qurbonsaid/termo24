@@ -2,16 +2,14 @@
 #include <Arduino.h>
 #include "config.h"
 
-enum TelemetryStatus {
+enum TelemetryStatus
+{
   STATUS_OK = 1,
-  STATUS_KIRISH_FAULT = 2,
-  STATUS_CHIQISH_FAULT = 3,
-  STATUS_BOTH_FAULT = 4,
+  STATUS_SENSOR_FAULT = 2,
 };
 
-// Derives the status enum from raw DallasTemperature readings
-// (DEVICE_DISCONNECTED_C, i.e. <= -100.0f, means that probe didn't respond).
-TelemetryStatus computeStatus(float kirishC, float chiqishC);
+// Derives the status enum from the hottest MAX6675 reading.
+TelemetryStatus computeStatus(float hottestC);
 
 // Attempts a one-shot NTP sync using the device's configured UTC offset.
 // Call once after Wi-Fi connects (and periodically it's safe to re-call —
@@ -27,4 +25,4 @@ time_t currentUnixTime();
 // Uses WiFiClientSecure::setInsecure() (no certificate pinning) as
 // specified for this prototype stage. Returns the HTTP status code, or a
 // negative HTTPClient error code on transport failure.
-int sendTelemetry(const DeviceConfig &cfg, float kirishC, float chiqishC);
+int sendTelemetry(const DeviceConfig &cfg, float hottestC, uint8_t hottestChannel);
